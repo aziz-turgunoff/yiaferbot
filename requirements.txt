@@ -1,0 +1,43 @@
+# Core Telegram Bot Framework
+python-telegram-bot>=20.0,<21.0
+
+# Database ORM
+SQLAlchemy>=2.0.0,<3.0.0
+
+# Job Scheduling
+APScheduler>=3.10.0,<4.0.0
+
+# Environment Configuration
+python-dotenv>=1.0.0,<2.0.0
+
+# CSV Processing
+# (Built-in csv module is used, no external dependency needed)
+
+# Logging
+# (Built-in logging module is used, no external dependency needed)
+
+# Async Support
+# (Built-in asyncio module is used, no external dependency needed)
+
+# Development and Testing (Optional)
+pytest>=7.0.0,<8.0.0
+pytest-asyncio>=0.21.0,<1.0.0
+pytest-cov>=4.0.0,<5.0.0
+
+# Code Quality (Optional)
+black>=23.0.0,<24.0.0
+flake8>=6.0.0,<7.0.0
+mypy>=1.0.0,<2.0.0
+
+# Database Drivers
+# SQLite is included with Python, no additional driver needed
+# For other databases, uncomment and install appropriate driver:
+# psycopg2-binary>=2.9.0,<3.0.0  # PostgreSQL
+# pymysql>=1.0.0,<2.0.0          # MySQL
+# cx_Oracle>=8.3.0,<9.0.0        # Oracle
+
+# Additional Utilities (Optional)
+# requests>=2.28.0,<3.0.0        # HTTP requests
+# Pillow>=9.0.0,<10.0.0          # Image processing
+# openpyxl>=3.0.0,<4.0.0         # Excel file support
+psutil>=5.9.0,<6.0.0             # System information
