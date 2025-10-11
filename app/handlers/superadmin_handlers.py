@@ -35,6 +35,11 @@ ENTERING_CHANNEL = 1
 CONFIRMING_CHANNEL = 2
 SELECTING_PURPOSE = 3
 
+# Conversation states for superadmin broadcast
+BROADCAST_WAITING_MESSAGE = 10
+BROADCAST_CONFIRMING = 11
+BROADCAST_WAITING_BUTTONS = 12
+
 
 # Import keyboard factory safely for different package layouts
 try:
@@ -1061,6 +1066,8 @@ async def superadmin_callback_handler(update: Update, context: ContextTypes.DEFA
             await superadmin_command(update, context)
         elif data == "superadmin:add_channel":
             await add_channel_command(update, context)
+        elif data == "superadmin:broadcast":
+            await start_broadcast_command(update, context)
         elif data == "superadmin:list_channels":
             await list_channels_command(update, context)
         elif data == "superadmin:system_settings":
@@ -1296,3 +1303,348 @@ async def bot_config_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     except Exception as e:
         logger.error(f"Error in bot config callback: {e}")
         await update.callback_query.answer("An error occurred.")
+
+
+@require_role("superadmin")
+async def start_broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Start superadmin broadcast flow: ask for message content."""
+    try:
+        text = (
+            "<b>📣 Broadcast Message</b>\n\n"
+            "Send the message you want to broadcast to all users.\n\n"
+            "You can send: text, photo, video, or document with a caption.\n\n"
+            "Send /cancel to abort."
+        )
+        if update.callback_query:
+            await update.callback_query.answer()
+            await update.callback_query.edit_message_text(text, parse_mode='HTML')
+        else:
+            await update.message.reply_text(text, parse_mode='HTML')
+        context.user_data.clear()
+        # Defaults
+        context.user_data['broadcast_target'] = 'all'  # all | admins | superadmins | users
+        context.user_data['broadcast_buttons'] = []
+        return BROADCAST_WAITING_MESSAGE
+    except Exception as e:
+        logger.error(f"Error starting broadcast: {e}")
+        await _reply_text(update, context, "An error occurred. Please try again later.")
+        return ConversationHandler.END
+
+
+async def _extract_broadcast_payload(update: Update) -> Dict[str, Any]:
+    message = update.message
+    payload: Dict[str, Any] = {"type": "text", "text": message.text or message.caption or ""}
+    if getattr(message, 'photo', None):
+        # Largest photo size is last
+        payload = {
+            "type": "photo",
+            "file_id": message.photo[-1].file_id,
+            "caption": message.caption or "",
+        }
+    elif getattr(message, 'video', None):
+        payload = {
+            "type": "video",
+            "file_id": message.video.file_id,
+            "caption": message.caption or "",
+        }
+    elif getattr(message, 'document', None):
+        payload = {
+            "type": "document",
+            "file_id": message.document.file_id,
+            "caption": message.caption or "",
+        }
+    return payload
+
+
+@require_role("superadmin")
+async def receive_broadcast_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Receive the message/media to broadcast and ask for confirmation."""
+    try:
+        payload = await _extract_broadcast_payload(update)
+        context.user_data['broadcast_payload'] = payload
+
+        # Keep payload
+        preview_text = "<b>Preview</b>\n\n" + html.escape(payload.get('text') or payload.get('caption') or "")
+        target_label = context.user_data.get('broadcast_target', 'all').title()
+        keyboard = [
+            [InlineKeyboardButton("🎯 Target: " + target_label, callback_data="broadcast:target"),
+             InlineKeyboardButton("🔗 Add Buttons", callback_data="broadcast:add_buttons")],
+            [InlineKeyboardButton("✅ Send", callback_data="broadcast:confirm"),
+             InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]
+        ]
+
+        # Try to send a preview similar to original type
+        if payload['type'] == 'text':
+            await update.message.reply_text(
+                "<b>📣 Broadcast Preview</b>\n\n" + _escape_html(payload['text']),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'photo':
+            await update.message.reply_photo(
+                photo=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'video':
+            await update.message.reply_video(
+                video=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'document':
+            await update.message.reply_document(
+                document=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+
+        return BROADCAST_CONFIRMING
+    except Exception as e:
+        logger.error(f"Error receiving broadcast message: {e}")
+        await update.message.reply_text("Failed to process your message. Try again or /cancel.")
+        return BROADCAST_WAITING_MESSAGE
+
+
+@require_role("superadmin")
+async def confirm_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Confirm and send the broadcast to all users."""
+    try:
+        query = update.callback_query
+        await query.answer()
+        data = query.data
+
+        if data == "broadcast:cancel":
+            context.user_data.clear()
+            await query.edit_message_text("Broadcast cancelled.")
+            return ConversationHandler.END
+
+        if data != "broadcast:confirm":
+            await query.answer("Unknown action")
+            return BROADCAST_CONFIRMING
+
+        payload = context.user_data.get('broadcast_payload')
+        if not payload:
+            await query.edit_message_text("No message to broadcast.")
+            return ConversationHandler.END
+
+        # Build reply markup from buttons
+        reply_markup = None
+        buttons = context.user_data.get('broadcast_buttons') or []
+        if buttons:
+            rows = []
+            row: list = []
+            for idx, btn in enumerate(buttons):
+                row.append(InlineKeyboardButton(btn['text'], url=btn['url']))
+                if len(row) == 2:
+                    rows.append(row)
+                    row = []
+            if row:
+                rows.append(row)
+            reply_markup = InlineKeyboardMarkup(rows)
+
+        # Select recipients by target
+        target = context.user_data.get('broadcast_target', 'all')
+        role_filter = None
+        if target == 'admins':
+            role_filter = ['admin']
+        elif target == 'superadmins':
+            role_filter = ['superadmin']
+        elif target == 'users':
+            role_filter = ['user']
+
+        # Fetch users
+        sent = 0
+        failed = 0
+        with get_db_session() as db:
+            q = db.query(User.telegram_id)
+            if role_filter:
+                q = q.filter(User.role.in_(role_filter))
+            users = q.all()
+
+        # Send with basic rate control
+        import asyncio
+        for (telegram_id,) in users:
+            try:
+                if payload['type'] == 'text':
+                    await context.bot.send_message(
+                        chat_id=telegram_id,
+                        text=payload['text'],
+                        parse_mode='Markdown',
+                        reply_markup=reply_markup
+                    )
+                elif payload['type'] == 'photo':
+                    await context.bot.send_photo(
+                        chat_id=telegram_id,
+                        photo=payload['file_id'],
+                        caption=payload.get('caption'),
+                        parse_mode='Markdown',
+                        reply_markup=reply_markup
+                    )
+                elif payload['type'] == 'video':
+                    await context.bot.send_video(
+                        chat_id=telegram_id,
+                        video=payload['file_id'],
+                        caption=payload.get('caption'),
+                        parse_mode='Markdown',
+                        reply_markup=reply_markup
+                    )
+                elif payload['type'] == 'document':
+                    await context.bot.send_document(
+                        chat_id=telegram_id,
+                        document=payload['file_id'],
+                        caption=payload.get('caption'),
+                        parse_mode='Markdown',
+                        reply_markup=reply_markup
+                    )
+                sent += 1
+            except TelegramError as te:
+                failed += 1
+                logger.warning(f"Broadcast failed to {telegram_id}: {te}")
+            except Exception as e:
+                failed += 1
+                logger.error(f"Broadcast error to {telegram_id}: {e}")
+            # Simple throttle to avoid hitting flood limits
+            await asyncio.sleep(0.03)
+
+        await query.edit_message_text(
+            f"<b>📣 Broadcast Finished</b>\n\nSent: {sent}\nFailed: {failed}",
+            parse_mode='HTML'
+        )
+        context.user_data.clear()
+        return ConversationHandler.END
+    except Exception as e:
+        logger.error(f"Error confirming broadcast: {e}")
+        await update.callback_query.answer("An error occurred. Please try again later.")
+        return ConversationHandler.END
+
+
+@require_role("superadmin")
+async def broadcast_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Handle broadcast inline actions: target toggle, add buttons, cancel."""
+    try:
+        query = update.callback_query
+        await query.answer()
+        data = query.data
+
+        if data == "broadcast:cancel":
+            context.user_data.clear()
+            await query.edit_message_text("Broadcast cancelled.")
+            return ConversationHandler.END
+
+        if data == "broadcast:target":
+            current = context.user_data.get('broadcast_target', 'all')
+            order = ['all', 'admins', 'superadmins', 'users']
+            next_idx = (order.index(current) + 1) % len(order)
+            context.user_data['broadcast_target'] = order[next_idx]
+            # Re-render preview by triggering a no-op edit with updated keyboard
+            payload = context.user_data.get('broadcast_payload')
+            if not payload:
+                await query.edit_message_text("No message to broadcast.")
+                return ConversationHandler.END
+            target_label = context.user_data['broadcast_target'].title()
+            keyboard = [
+                [InlineKeyboardButton("🎯 Target: " + target_label, callback_data="broadcast:target"),
+                 InlineKeyboardButton("🔗 Add Buttons", callback_data="broadcast:add_buttons")],
+                [InlineKeyboardButton("✅ Send", callback_data="broadcast:confirm"),
+                 InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]
+            ]
+            # Edit caption/text depending on type to just update keyboard
+            try:
+                await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
+            except Exception:
+                # Fallback: edit whole message text
+                await query.edit_message_text("Target updated.", reply_markup=InlineKeyboardMarkup(keyboard))
+            return BROADCAST_CONFIRMING
+
+        if data == "broadcast:add_buttons":
+            await query.edit_message_text(
+                "Send buttons (one per line) in format: Label | https://example.com\n\nSend /cancel to abort.",
+                parse_mode='HTML'
+            )
+            return BROADCAST_WAITING_BUTTONS
+
+        if data in ("broadcast:confirm",):
+            return await confirm_broadcast(update, context)
+
+        # Unknown action
+        await query.answer("Unknown action")
+        return BROADCAST_CONFIRMING
+    except Exception as e:
+        logger.error(f"Error in broadcast callback: {e}")
+        await update.callback_query.answer("An error occurred.")
+        return ConversationHandler.END
+
+
+@require_role("superadmin")
+async def receive_broadcast_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Parse buttons input and return to confirmation with updated preview."""
+    try:
+        text = (update.message.text or "").strip()
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        buttons: list = []
+        import re as _re
+        url_re = _re.compile(r"^https?://")
+        for line in lines:
+            # split by '|' or '-' delimiter
+            if '|' in line:
+                parts = [p.strip() for p in line.split('|', 1)]
+            elif '-' in line:
+                parts = [p.strip() for p in line.split('-', 1)]
+            else:
+                continue
+            if len(parts) != 2:
+                continue
+            label, url = parts
+            if not label or not url_re.match(url):
+                continue
+            buttons.append({"text": label, "url": url})
+
+        context.user_data['broadcast_buttons'] = buttons
+
+        # Re-show preview prompt
+        payload = context.user_data.get('broadcast_payload')
+        target_label = context.user_data.get('broadcast_target', 'all').title()
+        keyboard = [
+            [InlineKeyboardButton("🎯 Target: " + target_label, callback_data="broadcast:target"),
+             InlineKeyboardButton("🔗 Add Buttons", callback_data="broadcast:add_buttons")],
+            [InlineKeyboardButton("✅ Send", callback_data="broadcast:confirm"),
+             InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]
+        ]
+
+        if payload['type'] == 'text':
+            await update.message.reply_text(
+                "<b>📣 Broadcast Preview</b>\n\n" + _escape_html(payload['text']),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'photo':
+            await update.message.reply_photo(
+                photo=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'video':
+            await update.message.reply_video(
+                video=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        elif payload['type'] == 'document':
+            await update.message.reply_document(
+                document=payload['file_id'],
+                caption="📣 Broadcast Preview\n\n" + (payload['caption'] or ""),
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+
+        return BROADCAST_CONFIRMING
+    except Exception as e:
+        logger.error(f"Error receiving broadcast buttons: {e}")
+        await update.message.reply_text("Failed to parse buttons. Please try again or /cancel.")
+        return BROADCAST_WAITING_BUTTONS

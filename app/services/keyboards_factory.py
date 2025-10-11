@@ -260,6 +260,8 @@ class KeyboardFactory:
     def create_superadmin_menu_keyboard(self) -> InlineKeyboardMarkup:
         """Create professional superadmin menu with organized layout."""
         keyboard: List[List[InlineKeyboardButton]] = [
+            # Broadcast - single column for visibility
+            [InlineKeyboardButton("📣 Broadcast Message", callback_data="superadmin:broadcast")],
             # Channel Management - 2 columns
             [
                 InlineKeyboardButton("📢 Add Channel", callback_data="superadmin:add_channel"),

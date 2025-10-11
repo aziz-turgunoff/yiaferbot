@@ -468,6 +468,34 @@ class VotingBot:
             )
         )
         logger.info("Superadmin add channel conversation handler registered successfully")
+
+        # Broadcast conversation handler
+        logger.info("Registering superadmin broadcast conversation handler...")
+        self.application.add_handler(
+            ConversationHandler(
+                entry_points=[
+                    CallbackQueryHandler(superadmin_handlers.start_broadcast_command, pattern="^superadmin:broadcast$")
+                ],
+                states={
+                    superadmin_handlers.BROADCAST_WAITING_MESSAGE: [
+                        MessageHandler(filters.ALL & ~filters.COMMAND, superadmin_handlers.receive_broadcast_message)
+                    ],
+                    superadmin_handlers.BROADCAST_CONFIRMING: [
+                        CallbackQueryHandler(superadmin_handlers.broadcast_callback, pattern="^broadcast:(confirm|cancel|target|add_buttons)$")
+                    ],
+                    superadmin_handlers.BROADCAST_WAITING_BUTTONS: [
+                        MessageHandler(filters.TEXT & ~filters.COMMAND, superadmin_handlers.receive_broadcast_buttons)
+                    ]
+                },
+                fallbacks=[
+                    CommandHandler("cancel", superadmin_handlers.cancel_add_channel)
+                ],
+                per_message=False,
+                per_chat=True,
+                per_user=True
+            )
+        )
+        logger.info("Superadmin broadcast conversation handler registered successfully")
     
     
     
